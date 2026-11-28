@@ -92,13 +92,13 @@ final class PluginBackedDriver implements SparkDriverGateway {
 
 final class FakeEditor implements FlinkDeploymentEditor {
     boolean fail;
-    final List<Integer> parallelisms = new ArrayList<>();
+    final List<FlinkParallelismChange> changes = new ArrayList<>();
 
     @Override
-    public void setParallelism(Job job, int targetReplicas) {
+    public void applyParallelism(FlinkParallelismChange change) {
         if (fail) {
             throw new UnsupportedOperationException(IncompleteFlinkDeploymentEditor.MESSAGE);
         }
-        parallelisms.add(targetReplicas);
+        changes.add(change);
     }
 }

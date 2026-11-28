@@ -50,17 +50,4 @@ public final class IdleWindow {
         double allocationMemory = allocationReplicas * (double) podMemory;
         return cpuUsage < allocationCpu / 2.0 && memoryWorkingSetBytes < allocationMemory / 2.0;
     }
-
-    public static boolean cpuLowMemoryNot(
-            double cpuUsage,
-            long memoryWorkingSetBytes,
-            int allocationReplicas,
-            double podCpu,
-            long podMemory) {
-        double allocationCpu = allocationReplicas * podCpu;
-        double allocationMemory = allocationReplicas * (double) podMemory;
-        boolean cpuLow = cpuUsage < allocationCpu / 2.0;
-        boolean memoryLow = memoryWorkingSetBytes < allocationMemory / 2.0;
-        return cpuLow && !memoryLow;
-    }
 }

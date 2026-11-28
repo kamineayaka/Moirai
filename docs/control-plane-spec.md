@@ -10,7 +10,7 @@ This slice is one Spring Boot process. `docs/detailed-design.md` is the authorit
 | Named defaults: α 1.5, scheduler delay 15s, metrics timeout 3s, sample retention 5 min, min samples to scale up 3, Spark cooldown 60s, Flink cooldown 180s, memory factor 1.2, idle window 60s, default weight 1 | `MoiraiPropertiesTest.defaultsMatchTheSpecifiedNumbers` |
 | `@Scheduled` delay default is 15000 ms and scheduling is enabled | `MoiraiPropertiesTest.schedulerDelayDefaultIsFifteenSeconds` |
 
-`podCpu`, `podMemory`, the default scale, the Flink lag threshold, and the Flink scale-down lag threshold have no number in the spec. They stay unset. A submit with `podCpu`, `podMemory`, or the default scale missing returns HTTP 503 and names the key (`MissingConfigTest.missingPodCpuIs503`). An unset lag threshold means lag is not demand (`AllocationPolicyTest.lagIsNotDemandWhenThresholdUnset`). An unset scale-down threshold means Flink scale-down is not allowed (`FlinkAdapterTest.unsetScaleDownThresholdSkipsScaleDown`).
+`podCpu`, `podMemory`, the default scale, the Flink lag threshold, and the Flink scale-down lag threshold have no number in the spec. They stay unset. A submit with `podCpu`, `podMemory`, or the default scale missing returns HTTP 503 and names the key (`MissingConfigTest.missingPodCpuIs503`). An unset lag threshold means lag is not demand (`AllocationPolicyTest.lagIsNotDemandWhenThresholdUnset`). Backpressure is still demand (`AllocationPolicyTest.backpressureIsDemandWhenLagThresholdUnset`). An unset scale-down threshold means Flink scale-down is not allowed (`AllocationPolicyTest.unsetScaleDownThresholdDoesNotScaleDownFlink`, `AllocationPolicyTest.unsetScaleDownThresholdBlocksFlinkLimitShrink`, `FlinkAdapterTest.unsetScaleDownThresholdSkipsScaleDown`).
 
 ## Formulas
 
@@ -59,9 +59,13 @@ This slice is one Spring Boot process. `docs/detailed-design.md` is the authorit
 | Spark `runningExecutors` mismatch does not block the decision | `AllocationPolicyTest.sparkExecutorCountMismatchDoesNotBlockScale` |
 | Flink backpressure is demand | `AllocationPolicyTest.flinkScalesUpOnBackpressure` |
 | Flink `consumerLag` strictly above the lag threshold is demand | `AllocationPolicyTest.flinkScalesUpWhenConsumerLagAboveThreshold` |
-| Flink scale-down requires lag strictly below the scale-down threshold | `AllocationPolicyTest.flinkScalesDownWhenLagBelowThresholdAndUsageDrops`, `AllocationPolicyTest.flinkDoesNotScaleDownWhenLagStaysHigh` |
+| Flink scale-down requires lag strictly below the scale-down threshold | `AllocationPolicyTest.flinkScalesDownWhenLagBelowThresholdAndUsageDrops`, `AllocationPolicyTest.flinkDoesNotScaleDownWhenLagStaysHigh`, `AllocationPolicyTest.lagEqualToScaleDownThresholdDoesNotScaleDown` |
+| Lag equal to the demand threshold is not demand | `AllocationPolicyTest.lagEqualToDemandThresholdIsNotDemand` |
 | Lag between the two thresholds is neither demand nor scale-down | `AllocationPolicyTest.flinkInLagDeadZoneDoesNotScale` |
-| Low CPU alone does not scale down Flink | `AllocationPolicyTest.lowCpuAloneDoesNotScaleDownFlink` |
+| Low CPU alone does not scale down Flink | `AllocationPolicyTest.lowCpuAloneDoesNotScaleDownFlink`, `AllocationSchedulerTest.lowCpuDoesNotApplyFlinkScaleDown` |
+| Low CPU does not block a Flink scale-down toward fair share when lag is below the threshold | `AllocationPolicyTest.flinkScalesDownTowardFairShareDespiteLowCpu` |
+| Flink above fair share does not scale down while lag stays high | `AllocationPolicyTest.flinkAboveFairShareDoesNotScaleDownWhenLagStaysHigh` |
+| Flink idle plus lag below the threshold scales down; high lag does not | `AllocationPolicyTest.flinkScalesDownWhenIdleAndLagBelowThreshold`, `AllocationPolicyTest.flinkIdleDoesNotScaleDownWhenLagStaysHigh` |
 | Fractional fair share is floored | `FairShareTest.floorsFractionalReplicas` |
 
 ## Scale rules
@@ -83,8 +87,9 @@ This slice is one Spring Boot process. `docs/detailed-design.md` is the authorit
 | Quota shrink updates the stored limit immediately and waits out cooldown before the scale-down | `AllocationPolicyTest.quotaShrinkWaitsForCooldownThenScalesDown` |
 | Limit shrink does not need a metrics sample | `AllocationPolicyTest.limitShrinkDoesNotNeedMetrics` |
 | A new limit below 1 does not take the target below `requestReplicas` | `AllocationPolicyTest.limitBelowRequestDoesNotGoBelowOne` |
-| Flink `runningTaskManagers` different from `allocationReplicas` is action none | `AllocationPolicyTest.flinkTaskManagerMismatchIsActionNone` |
-| Checkpoint success does not decide whether to scale | `AllocationPolicyTest.checkpointSuccessDoesNotDecideTheScale` |
+| Flink `runningTaskManagers` different from `allocationReplicas` is action none | `AllocationPolicyTest.flinkTaskManagerMismatchIsActionNone`, `AllocationPolicyTest.flinkTaskManagerMismatchBlocksLimitShrink` |
+| Checkpoint success does not decide whether to scale | `AllocationPolicyTest.checkpointSuccessDoesNotDecideTheScale`, `AllocationPolicyTest.flinkLimitShrinkWaitsUntilLagIsBelowThreshold` |
+| A Flink limit shrink waits until lag is strictly below the scale-down threshold, and for cooldown | `AllocationPolicyTest.flinkLimitShrinkWaitsUntilLagIsBelowThreshold`, `AllocationPolicyTest.flinkLimitShrinkWaitsForCooldown`, `AllocationPolicyTest.flinkLimitShrinkWithoutObservationIsActionNone` |
 | Idle (both resources strictly below half, longer than the idle window) scales down to usage replicas when fair share is not lower | `AllocationPolicyTest.idleScalesDownWhenFairShareIsNotLower` |
 | Exactly 60s of low usage does not fire idle | `AllocationPolicyTest.idleDoesNotFireAtExactlySixtySeconds` |
 | Action none keeps `targetReplicas` at `allocationReplicas` | `AllocationPolicyTest.actionNoneKeepsTargetAtAllocation` |
@@ -117,14 +122,20 @@ This slice is one Spring Boot process. `docs/detailed-design.md` is the authorit
 | An applied plugin scale-up calls `requestTotalExecutors` and stores that allocation | `AllocationSchedulerTest.appliedPluginScaleUpUpdatesAllocation` |
 | An applied plugin scale-down decommissions the excess and stores that allocation | `AllocationSchedulerTest.appliedPluginScaleDownDecommissionsExcess` |
 | A plugin rejection does not change allocation | `AllocationSchedulerTest.pluginRejectionDoesNotChangeAllocation` |
-| Flink applies parallelism when the checkpoint succeeded | `FlinkAdapterTest.successSetsParallelism` |
-| Flink checkpoint failure is `skipped` | `FlinkAdapterTest.checkpointFailureIsSkipped` |
-| Flink scale-down while lag is not below the threshold is `skipped` | `FlinkAdapterTest.scaleDownSkippedWhenLagNotBelowThreshold` |
+| Flink applies parallelism when the checkpoint succeeded | `FlinkAdapterTest.successSetsParallelism`, `AllocationSchedulerTest.checkpointSuccessAppliesParallelism` |
+| The parallelism change names namespace, job id, and parallelism only | `FlinkAdapterTest.successSetsParallelism` |
+| Flink checkpoint failure is `skipped` and does not edit | `FlinkAdapterTest.checkpointFailureIsSkipped`, `AllocationSchedulerTest.checkpointFailureDoesNotChangeParallelism` |
+| An action of none does not edit | `FlinkAdapterTest.actionNoneDoesNotEdit` |
+| `runningTaskManagers` different from parallelism does not edit | `FlinkAdapterTest.mismatchedTaskManagersDoNotEdit`, `AllocationSchedulerTest.runningTaskManagersMismatchDoesNotApply` |
+| Flink scale-down while lag is not below the threshold is `skipped` | `FlinkAdapterTest.scaleDownSkippedWhenLagNotBelowThreshold`, `FlinkAdapterTest.scaleDownSkippedWhenLagEqualsThreshold`, `AllocationSchedulerTest.lagAboveScaleDownThresholdDoesNotApply` |
+| Flink scale-down below the threshold sets the lower parallelism | `FlinkAdapterTest.scaleDownSetsParallelismWhenLagBelowThreshold`, `AllocationSchedulerTest.lagBelowThresholdAppliesLowerParallelism` |
 | Flink target below 1 is `failed` | `FlinkAdapterTest.targetBelowOneIsFailed` |
-| The incomplete Flink editor is `failed` | `FlinkAdapterTest.incompleteEditorIsFailed` |
+| The incomplete Flink editor is `failed` and does not change allocation | `FlinkAdapterTest.incompleteEditorIsFailed`, `AllocationSchedulerTest.incompleteFlinkEditorDoesNotChangeAllocation` |
+| A Flink limit shrink with no successful checkpoint does not edit; a successful checkpoint does | `AllocationSchedulerTest.flinkLimitShrinkWithoutCheckpointDoesNotEdit`, `AllocationSchedulerTest.flinkLimitShrinkAppliesParallelismAfterCheckpoint`, `AllocationSchedulerTest.flinkLimitShrinkWithoutObservationDoesNotEdit` |
 | Recovery restores allocation and queue order by `submittedAt`, and recomputes limit | `JobRecoveryTest.restoresAllocationAndRebuildsQueueOrder` |
 | Restored jobs start with an empty sample window and do not scale up | `JobRecoveryTest.restoredJobsDoNotScaleUpWithoutSamples` |
 | An incomplete workload view leaves the store empty | `JobRecoveryTest.incompleteViewLeavesStoreEmpty` |
+| A restored Flink job takes `allocationReplicas` from the FlinkDeployment parallelism | `JobRecoveryTest.restoredFlinkAllocationIsDeploymentParallelism` |
 
 ## HTTP
 
@@ -175,6 +186,8 @@ Blocked on cluster integration:
 - `UnboundSparkExecutorAllocation` — binding `requestTotalExecutors` and `decommission` to the Spark driver process. The plugin calls `ExecutorAllocation`; that interface is the stop point.
 - Loading `spark-driver-plugin` onto the driver classpath and setting `spark.plugins` on a live SparkApplication.
 - Confirming that a decommissioned executor is not replaced by the Kubernetes allocator, and that its pod exits after shuffle handoff without the control plane deleting it.
+- `IncompleteMetricsClient` — pulling Flink REST: backpressure, the maximum source consumer lag, `runningTaskManagers`, and whether the latest checkpoint succeeded. Checkpoint duration is part of that read and does not by itself scale.
+- `IncompleteFlinkDeploymentEditor` — patching FlinkDeployment parallelism through Fabric8. `FlinkDeploymentEditor` is the stop point. The control plane does not delete TaskManager pods. Observing that the operator rescales only after that checkpoint, restores state at the new parallelism, and leaves TaskManagers that still hold unmigrated state, needs a live cluster.
 
 ## Choices the spec does not state
 
@@ -197,7 +210,9 @@ These are recorded so they are not mistaken for spec text.
 - Status JSON uses CPU in cores and memory in bytes.
 - Pod size is copied onto the job at submit.
 - A ResourceQuota that disappears is a failed read for that round, not quota zero.
-- A Flink limit shrink with no checkpoint observation does not call the editor.
+- A Flink limit shrink with no observation, an unset scale-down threshold, or lag not strictly below that threshold is action none. `targetReplicas` stays at the current allocation. The stored `limitReplicas` still changes when quota changes. A limit shrink whose lag is below the threshold still decides `scaleDown` when the checkpoint has not succeeded; the adapter then returns `skipped` and does not edit. `AllocationSchedulerTest.flinkLimitShrinkWithoutCheckpointDoesNotEdit`.
+- `runningTaskManagers` is the Flink REST count. `allocationReplicas` for a running Flink job is the parallelism read back from FlinkDeployment. Recovery copies `ManagedWorkload.replicas` into `allocationReplicas`. The cycle compares those two numbers.
+- The only Flink write is `FlinkParallelismChange`: namespace, job id, and parallelism. It does not name pods. Pod CPU and memory stay the values fixed at start.
 - HTTP 500 is used when create throws the incomplete-client error. The spec names 503 for a quota read failure and 400 for the rejection cases, and does not name the create-failure status.
 - Recovery reads only `ClusterView.listManagedWorkloads`. Queued jobs are not in those resources. Script bytes are not restored.
 - The plugin keeps the lexicographically smallest executor ids and decommissions the rest. The spec does not say which excess executor is chosen.

@@ -62,6 +62,20 @@ class JobRecoveryTest {
     }
 
     @Test
+    void restoredFlinkAllocationIsDeploymentParallelism() {
+        FakeClusterView cluster = new FakeClusterView();
+        Instant at = Instant.parse("2026-11-28T00:00:00Z");
+        cluster.workloads = List.of(new ManagedWorkload(
+                "stream", "team-a", Engine.flink, 1, 1, 1_000, 4, 1, Phase.running, at));
+        JobStore store = new JobStore();
+        new JobRecovery(cluster, store, new MoiraiProperties()).restore();
+        Job job = store.find("stream").orElseThrow();
+        assertThat(job.engine()).isEqualTo(Engine.flink);
+        assertThat(job.allocationReplicas()).isEqualTo(4);
+        assertThat(job.samples()).isEmpty();
+    }
+
+    @Test
     void incompleteViewLeavesStoreEmpty() {
         JobStore store = new JobStore();
         new JobRecovery(new IncompleteClusterView(), store, new MoiraiProperties()).restore();

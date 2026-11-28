@@ -76,6 +76,31 @@ class AllocationPolicyTest {
     }
 
     @Test
+    void backpressureIsDemandWhenLagThresholdUnset() {
+        PolicyLab lab = new PolicyLab();
+        lab.settings = lab.settings.withThresholds(null, 10L);
+        lab.flink("f", 1, 1, true, 1_000, 1, true);
+        Decision decision = lab.decide().get("f");
+        assertThat(decision.action()).isEqualTo(Action.scaleUp);
+        assertThat(decision.reason()).isEqualTo(Reason.backpressure);
+    }
+
+    @Test
+    void lagEqualToDemandThresholdIsNotDemand() {
+        PolicyLab lab = new PolicyLab();
+        lab.flink("f", 1, 1, false, 100, 1, true);
+        assertThat(lab.decide().get("f").action()).isNotEqualTo(Action.scaleUp);
+    }
+
+    @Test
+    void lagEqualToScaleDownThresholdDoesNotScaleDown() {
+        PolicyLab lab = new PolicyLab();
+        lab.flink("f", 4, 1, false, 10, 4, true);
+        assertThat(lab.decide().get("f").action()).isNotEqualTo(Action.scaleDown);
+        assertThat(lab.decide().get("f").targetReplicas()).isEqualTo(4);
+    }
+
+    @Test
     void flinkScalesDownWhenLagBelowThresholdAndUsageDrops() {
         PolicyLab lab = new PolicyLab();
         lab.flink("f", 4, 1, false, 9, 4, true);
@@ -107,6 +132,67 @@ class AllocationPolicyTest {
         PolicyLab lab = new PolicyLab();
         lab.flink("f", 4, 1, false, 0, 4, true, lab.quietSamples(), null, 0.1, 3_500);
         assertThat(lab.decide().get("f").action()).isNotEqualTo(Action.scaleDown);
+        assertThat(lab.decide().get("f").targetReplicas()).isEqualTo(4);
+    }
+
+    @Test
+    void flinkScalesDownTowardFairShareDespiteLowCpu() {
+        PolicyLab lab = new PolicyLab();
+        List<Sample> busy = List.of(
+                new Sample(lab.now.minus(Duration.ofMinutes(3)), 1_500, 1.5),
+                new Sample(lab.now.minus(Duration.ofMinutes(2)), 1_500, 1.5),
+                new Sample(lab.now.minus(Duration.ofMinutes(1)), 1_500, 1.5));
+        lab.flink("wide", 6, 1, true, 0, 6, true, lab.quietSamples(), null, 0.1, 3_500);
+        lab.flink("narrow", 2, 3, true, 0, 2, true, busy, null, 1.5, 1_500);
+        Decision wide = lab.decide().get("wide");
+        assertThat(wide.action()).isEqualTo(Action.scaleDown);
+        assertThat(wide.targetReplicas()).isEqualTo(3);
+        assertThat(wide.reason()).isEqualTo(Reason.belowFairShare);
+    }
+
+    @Test
+    void flinkAboveFairShareDoesNotScaleDownWhenLagStaysHigh() {
+        PolicyLab lab = new PolicyLab();
+        List<Sample> busy = List.of(
+                new Sample(lab.now.minus(Duration.ofMinutes(3)), 1_500, 1.5),
+                new Sample(lab.now.minus(Duration.ofMinutes(2)), 1_500, 1.5),
+                new Sample(lab.now.minus(Duration.ofMinutes(1)), 1_500, 1.5));
+        lab.flink("wide", 6, 1, true, 50, 6, true, lab.quietSamples(), null, 0.1, 3_500);
+        lab.flink("narrow", 2, 3, true, 0, 2, true, busy, null, 1.5, 1_500);
+        Decision wide = lab.decide().get("wide");
+        assertThat(wide.action()).isNotEqualTo(Action.scaleDown);
+        assertThat(wide.targetReplicas()).isEqualTo(6);
+    }
+
+    @Test
+    void flinkScalesDownWhenIdleAndLagBelowThreshold() {
+        PolicyLab lab = new PolicyLab();
+        lab.schedulable = 0;
+        lab.flink("f", 4, 1, true, 0, 4, true, idleSamples(lab, Duration.ofSeconds(70)), null, 0.1, 100);
+        Decision decision = lab.decide().get("f");
+        assertThat(decision.action()).isEqualTo(Action.scaleDown);
+        assertThat(decision.reason()).isEqualTo(Reason.idle);
+        assertThat(decision.targetReplicas()).isEqualTo(1);
+    }
+
+    @Test
+    void flinkIdleDoesNotScaleDownWhenLagStaysHigh() {
+        PolicyLab lab = new PolicyLab();
+        lab.schedulable = 0;
+        lab.flink("f", 4, 1, true, 50, 4, true, idleSamples(lab, Duration.ofSeconds(70)), null, 0.1, 100);
+        Decision decision = lab.decide().get("f");
+        assertThat(decision.action()).isNotEqualTo(Action.scaleDown);
+        assertThat(decision.targetReplicas()).isEqualTo(4);
+    }
+
+    @Test
+    void unsetScaleDownThresholdDoesNotScaleDownFlink() {
+        PolicyLab lab = new PolicyLab();
+        lab.settings = lab.settings.withThresholds(100L, null);
+        lab.flink("f", 4, 1, false, 0, 4, true);
+        Decision decision = lab.decide().get("f");
+        assertThat(decision.action()).isNotEqualTo(Action.scaleDown);
+        assertThat(decision.targetReplicas()).isEqualTo(4);
     }
 
     @Test
@@ -309,6 +395,65 @@ class AllocationPolicyTest {
         Decision decision = lab.decide().get("f");
         assertThat(decision.action()).isEqualTo(Action.none);
         assertThat(decision.targetReplicas()).isEqualTo(4);
+    }
+
+    @Test
+    void flinkTaskManagerMismatchBlocksLimitShrink() {
+        PolicyLab lab = new PolicyLab();
+        lab.quota(2, 1_000_000);
+        lab.flink("f", 5, 1, false, 0, 2, true);
+        Decision decision = lab.decide().get("f");
+        assertThat(decision.action()).isEqualTo(Action.none);
+        assertThat(decision.targetReplicas()).isEqualTo(5);
+    }
+
+    @Test
+    void flinkLimitShrinkWaitsUntilLagIsBelowThreshold() {
+        PolicyLab held = new PolicyLab();
+        held.quota(2, 1_000_000);
+        held.flink("f", 5, 1, false, 50, 5, true);
+        Decision waiting = held.decide().get("f");
+        assertThat(waiting.action()).isEqualTo(Action.none);
+        assertThat(waiting.targetReplicas()).isEqualTo(5);
+
+        PolicyLab ready = new PolicyLab();
+        ready.quota(2, 1_000_000);
+        ready.flink("f", 5, 1, false, 9, 5, false);
+        Decision decision = ready.decide().get("f");
+        assertThat(decision.action()).isEqualTo(Action.scaleDown);
+        assertThat(decision.targetReplicas()).isEqualTo(2);
+        assertThat(decision.reason()).isEqualTo(Reason.atBound);
+    }
+
+    @Test
+    void unsetScaleDownThresholdBlocksFlinkLimitShrink() {
+        PolicyLab lab = new PolicyLab();
+        lab.settings = lab.settings.withThresholds(100L, null);
+        lab.quota(2, 1_000_000);
+        lab.flink("f", 5, 1, false, 0, 5, true);
+        Decision decision = lab.decide().get("f");
+        assertThat(decision.action()).isEqualTo(Action.none);
+        assertThat(decision.targetReplicas()).isEqualTo(5);
+    }
+
+    @Test
+    void flinkLimitShrinkWithoutObservationIsActionNone() {
+        PolicyLab lab = new PolicyLab();
+        lab.quota(2, 1_000_000);
+        lab.flinkWithoutMetrics("f", 5);
+        Decision decision = lab.decide().get("f");
+        assertThat(decision.action()).isEqualTo(Action.none);
+        assertThat(decision.targetReplicas()).isEqualTo(5);
+    }
+
+    @Test
+    void flinkLimitShrinkWaitsForCooldown() {
+        PolicyLab lab = new PolicyLab();
+        lab.quota(2, 1_000_000);
+        lab.flink("f", 5, 1, false, 0, 5, true, lab.quietSamples(), lab.now.minus(Duration.ofSeconds(10)), 0.1, 100);
+        Decision decision = lab.decide().get("f");
+        assertThat(decision.action()).isEqualTo(Action.none);
+        assertThat(decision.targetReplicas()).isEqualTo(5);
     }
 
     @Test

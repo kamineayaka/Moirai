@@ -48,3 +48,13 @@ Cluster reads and applies (Fabric8, Prometheus, Spark REST, Flink REST, operator
 The jar is `spark-driver-plugin/build/libs/spark-driver-plugin-0.1.0.jar`. `SparkJobSpec.driverPluginClass` is `moirai.spark.MoiraiDriverPlugin`. `SparkJobSpec.image` is `apache/spark:4.3.0`.
 
 Two calls still need a live cluster. `IncompleteSparkDriverGateway` is the control-plane side: it does not deliver the target to a driver pod. `UnboundSparkExecutorAllocation` is the plugin side: it does not call a live Spark driver. `ExecutorAllocation` is the interface those calls stop at.
+
+## Flink adapter
+
+`FlinkAdapter.applyFlink` sets a new FlinkDeployment parallelism only after `checkpointSucceeded`. A failed checkpoint returns `skipped`, so this cycle does not change parallelism or allocation. The scale decision itself does not read the checkpoint.
+
+Flink scale-down requires `consumerLag` strictly below `moirai.flink-scale-down-lag-threshold`, and either idle usage or an allocation above fair share. Low CPU alone does not scale a Flink job down, and low CPU does not block a fair-share scale-down. An unset scale-down threshold blocks every Flink scale-down. An unset demand threshold means lag is not demand; backpressure still is.
+
+`runningTaskManagers` is the count from Flink REST. `allocationReplicas` is the parallelism read back from FlinkDeployment. When they differ, this cycle's action is none.
+
+The edit is a `FlinkParallelismChange`: namespace, job id, and parallelism. The control plane does not delete TaskManager pods. `FlinkDeploymentEditor` is the interface that would patch the FlinkDeployment. `IncompleteFlinkDeploymentEditor` throws because that patch, and the operator rescale after the checkpoint, are blocked on cluster integration. `IncompleteMetricsClient` is the blocked Flink REST read.
