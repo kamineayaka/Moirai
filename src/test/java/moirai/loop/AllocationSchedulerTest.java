@@ -245,6 +245,119 @@ class AllocationSchedulerTest {
     }
 
     @Test
+    void checkpointSuccessAppliesParallelism() {
+        Harness harness = new Harness(start);
+        Job job = flinkRunning(harness, "f", 1);
+        job.addSample(new Sample(start.minus(Duration.ofMinutes(2)), 100, 0.1));
+        job.addSample(new Sample(start.minus(Duration.ofMinutes(1)), 100, 0.1));
+        harness.metrics.byId.put("f", flinkObservation("f", true, 0, 1, true, 100, 0.1));
+        harness.scheduler.tick();
+        assertThat(job.allocationReplicas()).isEqualTo(10);
+        assertThat(job.lastAllocationChangeAt()).isEqualTo(start);
+        assertThat(harness.editor.changes).containsExactly(new FlinkParallelismChange("team-a", "f", 10));
+    }
+
+    @Test
+    void checkpointFailureDoesNotChangeParallelism() {
+        Harness harness = new Harness(start);
+        Job job = flinkRunning(harness, "f", 1);
+        job.addSample(new Sample(start.minus(Duration.ofMinutes(2)), 100, 0.1));
+        job.addSample(new Sample(start.minus(Duration.ofMinutes(1)), 100, 0.1));
+        harness.metrics.byId.put("f", flinkObservation("f", true, 0, 1, false, 100, 0.1));
+        harness.scheduler.tick();
+        assertThat(job.allocationReplicas()).isEqualTo(1);
+        assertThat(job.lastAllocationChangeAt()).isNull();
+        assertThat(harness.editor.changes).isEmpty();
+    }
+
+    @Test
+    void lagBelowThresholdAppliesLowerParallelism() {
+        Harness harness = new Harness(start);
+        Job job = flinkRunning(harness, "f", 4);
+        harness.metrics.byId.put("f", flinkObservation("f", false, 0, 4, true, 100, 0.1));
+        harness.scheduler.tick();
+        assertThat(job.allocationReplicas()).isEqualTo(1);
+        assertThat(harness.editor.changes).containsExactly(new FlinkParallelismChange("team-a", "f", 1));
+    }
+
+    @Test
+    void lagAboveScaleDownThresholdDoesNotApply() {
+        Harness harness = new Harness(start);
+        Job job = flinkRunning(harness, "f", 4);
+        harness.metrics.byId.put("f", flinkObservation("f", false, 50, 4, true, 100, 0.1));
+        harness.scheduler.tick();
+        assertThat(job.allocationReplicas()).isEqualTo(4);
+        assertThat(harness.editor.changes).isEmpty();
+    }
+
+    @Test
+    void lowCpuDoesNotApplyFlinkScaleDown() {
+        Harness harness = new Harness(start);
+        Job job = flinkRunning(harness, "f", 4);
+        harness.metrics.byId.put("f", flinkObservation("f", false, 0, 4, true, 3_500, 0.1));
+        harness.scheduler.tick();
+        assertThat(job.allocationReplicas()).isEqualTo(4);
+        assertThat(harness.editor.changes).isEmpty();
+    }
+
+    @Test
+    void runningTaskManagersMismatchDoesNotApply() {
+        Harness harness = new Harness(start);
+        Job job = flinkRunning(harness, "f", 4);
+        harness.metrics.byId.put("f", flinkObservation("f", true, 0, 2, true, 100, 0.1));
+        harness.scheduler.tick();
+        assertThat(job.allocationReplicas()).isEqualTo(4);
+        assertThat(harness.editor.changes).isEmpty();
+    }
+
+    @Test
+    void incompleteFlinkEditorDoesNotChangeAllocation() {
+        Harness harness = new Harness(start);
+        harness.editor.fail = true;
+        Job job = flinkRunning(harness, "f", 4);
+        harness.metrics.byId.put("f", flinkObservation("f", false, 0, 4, true, 100, 0.1));
+        harness.scheduler.tick();
+        assertThat(job.allocationReplicas()).isEqualTo(4);
+        assertThat(job.lastAllocationChangeAt()).isNull();
+        assertThat(harness.editor.changes).isEmpty();
+    }
+
+    @Test
+    void flinkLimitShrinkWithoutCheckpointDoesNotEdit() {
+        Harness harness = new Harness(start);
+        harness.cluster.quotas.put("team-a", new TenantQuota("team-a", 2, 1_000_000));
+        Job job = flinkRunning(harness, "f", 5);
+        harness.metrics.byId.put("f", flinkObservation("f", false, 0, 5, false, 100, 0.1));
+        harness.scheduler.tick();
+        assertThat(job.limitReplicas()).isEqualTo(2);
+        assertThat(job.allocationReplicas()).isEqualTo(5);
+        assertThat(harness.editor.changes).isEmpty();
+    }
+
+    @Test
+    void flinkLimitShrinkAppliesParallelismAfterCheckpoint() {
+        Harness harness = new Harness(start);
+        harness.cluster.quotas.put("team-a", new TenantQuota("team-a", 2, 1_000_000));
+        Job job = flinkRunning(harness, "f", 5);
+        harness.metrics.byId.put("f", flinkObservation("f", false, 0, 5, true, 100, 0.1));
+        harness.scheduler.tick();
+        assertThat(job.allocationReplicas()).isEqualTo(2);
+        assertThat(harness.editor.changes).containsExactly(new FlinkParallelismChange("team-a", "f", 2));
+    }
+
+    @Test
+    void flinkLimitShrinkWithoutObservationDoesNotEdit() {
+        Harness harness = new Harness(start);
+        harness.cluster.quotas.put("team-a", new TenantQuota("team-a", 2, 1_000_000));
+        Job job = flinkRunning(harness, "f", 5);
+        harness.metrics.failure = new RuntimeException("timeout");
+        harness.scheduler.tick();
+        assertThat(job.limitReplicas()).isEqualTo(2);
+        assertThat(job.allocationReplicas()).isEqualTo(5);
+        assertThat(harness.editor.changes).isEmpty();
+    }
+
+    @Test
     void succeededJobIsNotScaled() {
         Harness harness = new Harness(start);
         Job done = Job.create("done", "team-a", Engine.spark, 1, 1, 1_000, start, "q.sql", new byte[] {1}, 4, Phase.succeeded, 3);
@@ -256,6 +369,32 @@ class AllocationSchedulerTest {
 
     private static Observation sparkObservation(String id, long pending, long memory, double cpu) {
         return new Observation(id, List.of(), memory, cpu, false, 0, new SparkObservation(pending, 1), null);
+    }
+
+    private static Observation flinkObservation(
+            String id,
+            boolean backpressure,
+            long lag,
+            int runningTaskManagers,
+            boolean checkpoint,
+            long memory,
+            double cpu) {
+        return new Observation(
+                id,
+                List.of(),
+                memory,
+                cpu,
+                false,
+                0,
+                null,
+                new FlinkObservation(backpressure, lag, runningTaskManagers, checkpoint));
+    }
+
+    private Job flinkRunning(Harness harness, String id, int allocation) {
+        Job job = Job.create(
+                id, "team-a", Engine.flink, 1, 1, 1_000, start, "job.jar", new byte[] {1}, 10, Phase.running, allocation);
+        harness.store.add(job);
+        return job;
     }
 
     private static Job running(Harness harness, String id, int allocation, Instant submitted) {
@@ -288,6 +427,7 @@ class AllocationSchedulerTest {
         final FakeClusterView cluster = new FakeClusterView();
         final ScriptedMetrics metrics = new ScriptedMetrics();
         final FakeDriver driver = new FakeDriver();
+        final FakeEditor editor = new FakeEditor();
         final JobStore store = new JobStore();
         final RecordingClusterJobClient jobs = new RecordingClusterJobClient();
         final AllocationScheduler scheduler;
@@ -308,7 +448,7 @@ class AllocationSchedulerTest {
                     metrics,
                     new AllocationPolicy(),
                     new SparkAdapter(gateway == null ? driver : gateway, properties, clock),
-                    new FlinkAdapter(new FakeEditor(), properties),
+                    new FlinkAdapter(editor, properties),
                     properties,
                     clock);
         }

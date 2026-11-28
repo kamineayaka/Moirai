@@ -61,7 +61,7 @@ public final class AllocationPolicy {
         }
 
         boolean cooling = cooling(job, request.now(), settings);
-        if (job.allocationReplicas() > limit && !cooling) {
+        if (job.allocationReplicas() > limit && !cooling && scaleDownLagOk(job, observation, settings)) {
             int target = limit >= job.requestReplicas() ? limit : job.requestReplicas();
             return new Decision(job.id(), target, Action.scaleDown, Reason.atBound);
         }
@@ -81,12 +81,6 @@ public final class AllocationPolicy {
                 job.requestReplicas(),
                 Math.max(job.requestReplicas(), limit));
         boolean flinkLagOk = scaleDownLagOk(job, observation, settings);
-        boolean cpuOnly = job.engine() == Engine.flink && IdleWindow.cpuLowMemoryNot(
-                observation.cpuUsage(),
-                observation.memoryWorkingSetBytes(),
-                job.allocationReplicas(),
-                job.podCpu(),
-                job.podMemory());
         boolean samplesAllowUp = samples.size() >= settings.minSamplesToScaleUp();
         boolean tenantAllows = withinTenant(job, capped, request, quota);
         boolean shapeUp = capped > job.allocationReplicas()
@@ -112,7 +106,6 @@ public final class AllocationPolicy {
                 && lower
                 && (clamped < job.allocationReplicas() || idle)
                 && flinkLagOk
-                && !cpuOnly
                 && !cooling;
         if (wantDown) {
             Reason reason = idle && clamped >= job.allocationReplicas()
@@ -160,7 +153,7 @@ public final class AllocationPolicy {
         if (job.engine() != Engine.flink) {
             return true;
         }
-        if (observation.flink() == null || settings.flinkScaleDownLagThreshold() == null) {
+        if (observation == null || observation.flink() == null || settings.flinkScaleDownLagThreshold() == null) {
             return false;
         }
         return observation.flink().consumerLag() < settings.flinkScaleDownLagThreshold();

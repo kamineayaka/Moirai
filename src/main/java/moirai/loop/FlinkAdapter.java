@@ -4,6 +4,7 @@ import moirai.config.MoiraiProperties;
 import moirai.model.Action;
 import moirai.model.ApplyResult;
 import moirai.model.Decision;
+import moirai.model.FlinkObservation;
 import moirai.model.Job;
 
 public final class FlinkAdapter {
@@ -25,20 +26,26 @@ public final class FlinkAdapter {
         if (!checkpointSucceeded) {
             return ApplyResult.skipped(job.allocationReplicas(), "checkpointSucceeded is false");
         }
-        if (decision.action() == Action.scaleDown && !lagBelowThreshold(job)) {
-            return ApplyResult.skipped(job.allocationReplicas(), "consumerLag is not below the scale-down threshold");
+        FlinkObservation flink = job.flink();
+        if (flink == null || flink.runningTaskManagers() != job.allocationReplicas()) {
+            return ApplyResult.skipped(
+                    job.allocationReplicas(), "runningTaskManagers does not match parallelism");
+        }
+        if (decision.action() == Action.scaleDown && !lagBelowThreshold(flink)) {
+            return ApplyResult.skipped(
+                    job.allocationReplicas(), "consumerLag is not below the scale-down threshold");
         }
         try {
-            editor.setParallelism(job, decision.targetReplicas());
+            editor.applyParallelism(new FlinkParallelismChange(
+                    job.tenant(), job.id(), decision.targetReplicas()));
             return ApplyResult.applied(decision.targetReplicas(), "parallelism set");
         } catch (UnsupportedOperationException ex) {
             return ApplyResult.failed(job.allocationReplicas(), ex.getMessage());
         }
     }
 
-    private boolean lagBelowThreshold(Job job) {
+    private boolean lagBelowThreshold(FlinkObservation flink) {
         Long threshold = properties.getFlinkScaleDownLagThreshold();
-        Long lag = job.consumerLag();
-        return threshold != null && lag != null && lag < threshold;
+        return threshold != null && flink.consumerLag() < threshold;
     }
 }

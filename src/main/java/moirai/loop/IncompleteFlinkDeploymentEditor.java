@@ -1,12 +1,13 @@
 package moirai.loop;
 
-import moirai.model.Job;
-
 public final class IncompleteFlinkDeploymentEditor implements FlinkDeploymentEditor {
-    public static final String MESSAGE = "Flink Kubernetes Operator apply is not implemented in this slice";
+    public static final String MESSAGE =
+            "Patching FlinkDeployment parallelism is blocked on cluster integration. "
+                    + "The control plane does not delete TaskManager pods. "
+                    + "The operator rescales after the successful checkpoint.";
 
     @Override
-    public void setParallelism(Job job, int targetReplicas) {
+    public void applyParallelism(FlinkParallelismChange change) {
         throw new UnsupportedOperationException(MESSAGE);
     }
 }

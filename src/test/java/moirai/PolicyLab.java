@@ -86,6 +86,10 @@ public final class PolicyLab {
         jobs.add(job(id, Engine.spark, allocation, 1, List.of(), null));
     }
 
+    public void flinkWithoutMetrics(String id, int allocation) {
+        jobs.add(job(id, Engine.flink, allocation, 1, List.of(), null));
+    }
+
     public void sparkIn(String tenantName, String id, int allocation, double weight, long pending) {
         quotas.putIfAbsent(tenantName, new TenantQuota(tenantName, quotaCpu, quotaMemory));
         List<Sample> samples = quietSamples();
