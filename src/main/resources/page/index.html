@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Moirai</title>
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <header class="top">
+    <div>
+      <p class="mark">Moirai</p>
+      <h1>CPU and memory for Spark and Flink</h1>
+    </div>
+    <p class="lede">Submit an engine, a tenant, a weight, and a script. request, limit, and allocation are computed from quota, cluster capacity, and fair share.</p>
+  </header>
+
+  <main>
+    <section class="panel form-panel">
+      <h2>Submit a job</h2>
+      <form id="submit-form" action="/api/jobs" method="post" enctype="multipart/form-data">
+        <label>
+          Engine
+          <select name="engine" required>
+            <option value="spark">spark</option>
+            <option value="flink">flink</option>
+          </select>
+        </label>
+        <label>
+          Tenant
+          <input name="tenant" type="text" autocomplete="off" required placeholder="namespace">
+        </label>
+        <label>
+          Weight
+          <input name="weight" type="number" min="1" step="any" value="1">
+        </label>
+        <label>
+          Script
+          <input name="script" type="file" required>
+        </label>
+        <p class="hint">Spark takes SQL or PySpark. Flink takes a job jar. Weight defaults to 1 and is only used for fair share inside the tenant. CPU capacity includes overcommit when Q is computed.</p>
+        <button type="submit">Submit job</button>
+        <p id="submit-result" class="result" role="status"></p>
+      </form>
+    </section>
+
+    <section class="panel">
+      <div class="section-head">
+        <h2>Tenants</h2>
+        <button type="button" id="refresh">Refresh</button>
+      </div>
+      <p id="status-line" class="hint">Reading tenants and jobs…</p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Tenant</th>
+              <th>quota CPU</th>
+              <th>quota memory</th>
+              <th>Q CPU</th>
+              <th>Q memory</th>
+            </tr>
+          </thead>
+          <tbody id="tenants"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="panel jobs-panel">
+      <h2>Jobs</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Job</th>
+              <th>Tenant</th>
+              <th>Engine</th>
+              <th>Weight</th>
+              <th>request</th>
+              <th>allocation</th>
+              <th>limit</th>
+              <th>usage CPU</th>
+              <th>usage memory</th>
+              <th>phase</th>
+              <th>queue</th>
+            </tr>
+          </thead>
+          <tbody id="jobs"></tbody>
+        </table>
+      </div>
+      <p id="jobs-empty" class="empty" hidden>No jobs yet. Submit a Spark SQL or PySpark file, or a Flink jar.</p>
+    </section>
+  </main>
+  <script src="/app.js"></script>
+</body>
+</html>
