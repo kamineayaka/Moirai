@@ -58,8 +58,8 @@ public final class AdmissionService {
 
     private static int fairShareReplicas(AdmissionRequest request, double qCpu, long qMemory, int limit) {
         double sumWeight = request.weight();
-        double sumRequestCpu = 0;
-        long sumRequestMemory = 0;
+        double sumRequestCpu = Job.REQUEST_REPLICAS * request.podCpu();
+        long sumRequestMemory = (long) Job.REQUEST_REPLICAS * request.podMemory();
         for (RunningShare job : request.running()) {
             if (!job.tenant().equals(request.tenant())) {
                 continue;
