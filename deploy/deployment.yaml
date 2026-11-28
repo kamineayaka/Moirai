@@ -1,0 +1,22 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: moirai
+  labels:
+    app: moirai
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: moirai
+  template:
+    metadata:
+      labels:
+        app: moirai
+    spec:
+      containers:
+        - name: moirai
+          image: moirai:local
+          ports:
+            - name: http
+              containerPort: 8097

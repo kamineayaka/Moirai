@@ -1,0 +1,257 @@
+package moirai.loop;
+
+import moirai.config.MoiraiProperties;
+import moirai.k8s.FakeClusterView;
+import moirai.k8s.IncompleteClusterView;
+import moirai.model.Engine;
+import moirai.model.FlinkObservation;
+import moirai.model.Job;
+import moirai.model.Observation;
+import moirai.model.Phase;
+import moirai.model.Sample;
+import moirai.model.SparkObservation;
+import moirai.model.TenantQuota;
+import moirai.submit.AdmissionService;
+import moirai.submit.JobStore;
+import moirai.submit.RecordingClusterJobClient;
+import moirai.submit.ResourceBuilder;
+import moirai.submit.SubmissionService;
+import org.junit.jupiter.api.Test;
+
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+class AllocationSchedulerTest {
+    private final Instant start = Instant.parse("2026-11-28T00:00:00Z");
+
+    @Test
+    void passesThreeSecondTimeout() {
+        Harness harness = new Harness(start);
+        Job job = running(harness, "s", 1, start);
+        harness.metrics.byId.put("s", sparkObservation("s", 0, 100, 0.1));
+        harness.scheduler.tick();
+        assertThat(harness.metrics.timeouts).containsExactly(Duration.ofSeconds(3));
+        assertThat(job.allocationReplicas()).isEqualTo(1);
+    }
+
+    @Test
+    void metricFailureDoesNotAppendSampleOrChangeAllocation() {
+        Harness harness = new Harness(start);
+        Job job = running(harness, "s", 4, start);
+        job.addSample(new Sample(start.minus(Duration.ofMinutes(1)), 100, 0.1));
+        harness.metrics.failure = new RuntimeException("timeout");
+        harness.scheduler.tick();
+        assertThat(job.samples()).hasSize(1);
+        assertThat(job.allocationReplicas()).isEqualTo(4);
+        assertThat(harness.driver.calls).isEmpty();
+    }
+
+    @Test
+    void skipsTickWhenPreviousRoundStillRunning() throws Exception {
+        Harness harness = new Harness(start);
+        running(harness, "s", 1, start);
+        harness.metrics.byId.put("s", sparkObservation("s", 0, 100, 0.1));
+        CountDownLatch inside = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        harness.metrics.onCollect = () -> {
+            inside.countDown();
+            try {
+                assertThat(release.await(5, TimeUnit.SECONDS)).isTrue();
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(ex);
+            }
+        };
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        Thread thread = new Thread(() -> {
+            try {
+                harness.scheduler.tick();
+            } catch (Throwable ex) {
+                failure.set(ex);
+            }
+        });
+        thread.start();
+        assertThat(inside.await(5, TimeUnit.SECONDS)).isTrue();
+        harness.scheduler.tick();
+        assertThat(harness.metrics.ids).containsExactly("s");
+        release.countDown();
+        thread.join(5_000);
+        assertThat(failure.get()).isNull();
+    }
+
+    @Test
+    void quotaReadFailureDoesNotScaleThatTenant() {
+        Harness harness = new Harness(start);
+        harness.cluster.namespaces.add("team-b");
+        harness.cluster.quotas.put("team-b", new TenantQuota("team-b", 10, 1_000_000));
+        harness.cluster.failingTenants.add("team-a");
+        Job blocked = running(harness, "blocked", 4, start);
+        Job other = Job.create("other", "team-b", Engine.spark, 1, 1, 1_000, start, "q.sql", new byte[] {1}, 10, Phase.running, 4);
+        harness.store.add(other);
+        harness.metrics.byId.put("other", sparkObservation("other", 0, 100, 0.1));
+        harness.scheduler.tick();
+        assertThat(blocked.allocationReplicas()).isEqualTo(4);
+        assertThat(other.allocationReplicas()).isEqualTo(1);
+        assertThat(harness.metrics.ids).containsExactly("other");
+    }
+
+    @Test
+    void skippedApplyDoesNotChangeAllocation() {
+        Harness harness = new Harness(start);
+        Job job = running(harness, "s", 4, start);
+        harness.driver.reachable = false;
+        harness.metrics.byId.put("s", sparkObservation("s", 0, 100, 0.1));
+        harness.scheduler.tick();
+        assertThat(job.allocationReplicas()).isEqualTo(4);
+    }
+
+    @Test
+    void failedApplyDoesNotChangeAllocation() {
+        Harness harness = new Harness(start);
+        Job job = running(harness, "s", 4, start);
+        harness.driver.throwOnDecommission = true;
+        harness.metrics.byId.put("s", sparkObservation("s", 0, 100, 0.1));
+        harness.scheduler.tick();
+        assertThat(job.allocationReplicas()).isEqualTo(4);
+    }
+
+    @Test
+    void appliedUpdatesAllocation() {
+        Harness harness = new Harness(start);
+        Job job = running(harness, "s", 4, start);
+        harness.metrics.byId.put("s", sparkObservation("s", 0, 100, 0.1));
+        harness.scheduler.tick();
+        assertThat(job.allocationReplicas()).isEqualTo(1);
+        assertThat(job.lastAllocationChangeAt()).isEqualTo(start);
+        assertThat(harness.driver.calls).containsExactly("down:1");
+    }
+
+    @Test
+    void retriesQueuedAdmissionInSubmissionOrder() {
+        Harness harness = new Harness(start);
+        harness.cluster.quotas.put("team-a", new TenantQuota("team-a", 2, 1_000_000));
+        Job running = running(harness, "running", 1, start);
+        Job first = queued(harness, "first", start);
+        Job second = queued(harness, "second", start.plusSeconds(1));
+        harness.metrics.failure = new RuntimeException("no scale");
+        harness.scheduler.tick();
+        assertThat(first.phase()).isEqualTo(Phase.running);
+        assertThat(first.allocationReplicas()).isEqualTo(1);
+        assertThat(second.phase()).isEqualTo(Phase.queued);
+        assertThat(harness.store.queuePosition(second.id())).isEqualTo(1);
+        assertThat(running.requestReplicas()).isEqualTo(1);
+        assertThat(first.requestReplicas()).isEqualTo(1);
+        assertThat(harness.jobs.created).hasSize(1);
+    }
+
+    @Test
+    void newlyAdmittedJobIsNotScaledInTheSameTick() {
+        Harness harness = new Harness(start);
+        harness.cluster.quotas.put("team-a", new TenantQuota("team-a", 4, 1_000_000));
+        running(harness, "running", 1, start);
+        Job queued = queued(harness, "fresh", start);
+        harness.metrics.byId.put("running", sparkObservation("running", 0, 100, 0.1));
+        harness.metrics.byId.put("fresh", sparkObservation("fresh", 20, 100, 0.1));
+        harness.scheduler.tick();
+        assertThat(queued.phase()).isEqualTo(Phase.running);
+        assertThat(queued.allocationReplicas()).isEqualTo(1);
+        assertThat(harness.metrics.ids).containsExactly("running");
+    }
+
+    @Test
+    void tickSurvivesIncompleteClusterView() {
+        MoiraiProperties properties = configured();
+        JobStore store = new JobStore();
+        Job job = Job.create("s", "team-a", Engine.spark, 1, 1, 1_000, start, "q.sql", new byte[] {1}, 4, Phase.running, 2);
+        store.add(job);
+        AllocationScheduler scheduler = new AllocationScheduler(
+                new SubmissionService(
+                        new AdmissionService(),
+                        new ResourceBuilder(),
+                        new RecordingClusterJobClient(),
+                        new IncompleteClusterView(),
+                        store,
+                        properties,
+                        Clock.fixed(start, ZoneOffset.UTC)),
+                store,
+                new IncompleteClusterView(),
+                new ScriptedMetrics(),
+                new AllocationPolicy(),
+                new SparkAdapter(new FakeDriver(), properties, Clock.fixed(start, ZoneOffset.UTC)),
+                new FlinkAdapter(new FakeEditor(), properties),
+                properties,
+                Clock.fixed(start, ZoneOffset.UTC));
+        scheduler.tick();
+        assertThat(job.allocationReplicas()).isEqualTo(2);
+    }
+
+    @Test
+    void succeededJobIsNotScaled() {
+        Harness harness = new Harness(start);
+        Job done = Job.create("done", "team-a", Engine.spark, 1, 1, 1_000, start, "q.sql", new byte[] {1}, 4, Phase.succeeded, 3);
+        harness.store.add(done);
+        harness.scheduler.tick();
+        assertThat(harness.metrics.ids).isEmpty();
+        assertThat(done.allocationReplicas()).isEqualTo(3);
+    }
+
+    private static Observation sparkObservation(String id, long pending, long memory, double cpu) {
+        return new Observation(id, List.of(), memory, cpu, false, 0, new SparkObservation(pending, 1), null);
+    }
+
+    private static Job running(Harness harness, String id, int allocation, Instant submitted) {
+        Job job = Job.create(id, "team-a", Engine.spark, 1, 1, 1_000, submitted, "q.sql", new byte[] {1}, 10, Phase.running, allocation);
+        harness.store.add(job);
+        return job;
+    }
+
+    private static Job queued(Harness harness, String id, Instant submitted) {
+        Job job = Job.create(id, "team-a", Engine.spark, 1, 1, 1_000, submitted, "q.sql", new byte[] {1}, 10, Phase.queued, 0);
+        harness.store.add(job);
+        return job;
+    }
+
+    private static MoiraiProperties configured() {
+        MoiraiProperties properties = new MoiraiProperties();
+        properties.setPodCpu(1.0);
+        properties.setPodMemoryBytes(1_000L);
+        properties.setDefaultReplicas(1);
+        properties.setFlinkLagThreshold(100L);
+        properties.setFlinkScaleDownLagThreshold(10L);
+        return properties;
+    }
+
+    private static final class Harness {
+        final FakeClusterView cluster = new FakeClusterView();
+        final ScriptedMetrics metrics = new ScriptedMetrics();
+        final FakeDriver driver = new FakeDriver();
+        final JobStore store = new JobStore();
+        final RecordingClusterJobClient jobs = new RecordingClusterJobClient();
+        final AllocationScheduler scheduler;
+
+        Harness(Instant now) {
+            MoiraiProperties properties = configured();
+            Clock clock = Clock.fixed(now, ZoneOffset.UTC);
+            SubmissionService submissions = new SubmissionService(
+                    new AdmissionService(), new ResourceBuilder(), jobs, cluster, store, properties, clock);
+            scheduler = new AllocationScheduler(
+                    submissions,
+                    store,
+                    cluster,
+                    metrics,
+                    new AllocationPolicy(),
+                    new SparkAdapter(driver, properties, clock),
+                    new FlinkAdapter(new FakeEditor(), properties),
+                    properties,
+                    clock);
+        }
+    }
+}

@@ -1,0 +1,24 @@
+server:
+  port: 8097
+
+spring:
+  application:
+    name: moirai
+
+moirai:
+  cpu-overcommit: 1.5
+  scheduler-delay-ms: 15000
+  metrics-timeout: 3s
+  sample-retention: 5m
+  min-samples-to-scale-up: 3
+  spark-cooldown: 60s
+  flink-cooldown: 180s
+  memory-prediction-factor: 1.2
+  idle-window: 60s
+  default-weight: 1
+  # No number is given for these. They stay unset until an operator provides them.
+  # pod-cpu:
+  # pod-memory-bytes:
+  # default-replicas:
+  # flink-lag-threshold:
+  # flink-scale-down-lag-threshold:
