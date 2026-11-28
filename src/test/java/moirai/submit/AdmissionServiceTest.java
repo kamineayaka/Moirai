@@ -2,6 +2,7 @@ package moirai.submit;
 
 import moirai.AdmitLab;
 import moirai.model.AdmitResult;
+import moirai.model.Engine;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -129,7 +130,57 @@ class AdmissionServiceTest {
         lab.running("peer", "team-a", 1, 1_000);
         AdmitResult result = lab.admit();
         assertThat(result.accepted()).isTrue();
-        assertThat(result.initialReplicas()).isEqualTo(10);
+        assertThat(result.limitReplicas()).isEqualTo(10);
+        assertThat(result.initialReplicas()).isEqualTo(9);
+    }
+
+    @Test
+    void initialReplicasIsFairShareWhenPeersShareTheRemainder() {
+        AdmitLab lab = new AdmitLab();
+        lab.quotaCpu = 5;
+        lab.defaultReplicas = 100;
+        lab.demanding("peer", "team-a", 1);
+        AdmitResult result = lab.admit();
+        assertThat(result.accepted()).isTrue();
+        assertThat(result.limitReplicas()).isEqualTo(5);
+        assertThat(result.initialReplicas()).isEqualTo(2);
+    }
+
+    @Test
+    void initialReplicasUsesTheTighterMemoryFairShare() {
+        AdmitLab lab = new AdmitLab();
+        lab.quotaCpu = 100;
+        lab.quotaMemory = 5_000;
+        lab.defaultReplicas = 100;
+        lab.running("peer", "team-a", 1, 1_000);
+        AdmitResult result = lab.admit();
+        assertThat(result.accepted()).isTrue();
+        assertThat(result.limitReplicas()).isEqualTo(5);
+        assertThat(result.initialReplicas()).isEqualTo(4);
+    }
+
+    @Test
+    void initialReplicasIsLimitWhenDefaultScaleIsHigher() {
+        AdmitLab lab = new AdmitLab();
+        lab.quotaCpu = 3;
+        lab.defaultReplicas = 100;
+        AdmitResult result = lab.admit();
+        assertThat(result.accepted()).isTrue();
+        assertThat(result.initialReplicas()).isEqualTo(3);
+        assertThat(result.initialReplicas()).isEqualTo(result.limitReplicas());
+    }
+
+    @Test
+    void doesNotLowerAnotherJobWhenItsAllocationExceedsFairShare() {
+        AdmitLab lab = new AdmitLab();
+        lab.quotaCpu = 2;
+        lab.defaultReplicas = 8;
+        lab.running.add(new RunningShare("peer", "team-a", Engine.spark, 1, 1, 1_000, 1, 8));
+        AdmitResult result = lab.admit();
+        assertThat(result.accepted()).isTrue();
+        assertThat(result.initialReplicas()).isEqualTo(1);
+        assertThat(lab.running.get(0).requestReplicas()).isEqualTo(1);
+        assertThat(lab.running.get(0).allocationReplicas()).isEqualTo(8);
     }
 
     @Test

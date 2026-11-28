@@ -160,7 +160,7 @@ public final class SubmissionService {
             try {
                 clusterJobs.create(resources.build(job, result.initialReplicas()));
             } catch (RuntimeException ex) {
-                continue;
+                break;
             }
             job.markRunning(result.initialReplicas(), result.limitReplicas());
             admitted.add(job.id());

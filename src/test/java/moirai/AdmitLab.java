@@ -1,14 +1,16 @@
 package moirai;
 
+import moirai.model.AdmitResult;
 import moirai.model.ClusterCapacity;
 import moirai.model.Engine;
+import moirai.model.Job;
 import moirai.model.Observation;
 import moirai.model.Placement;
+import moirai.model.SparkObservation;
 import moirai.model.TenantQuota;
 import moirai.submit.AdmissionRequest;
 import moirai.submit.AdmissionService;
 import moirai.submit.RunningShare;
-import moirai.model.AdmitResult;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -53,5 +55,19 @@ public final class AdmitLab {
 
     public void running(String id, String tenantName, double cpu, long memory) {
         running.add(new RunningShare(id, tenantName, Engine.spark, 1, cpu, memory, 1, 1));
+    }
+
+    public void demanding(String id, String tenantName, double weight) {
+        running.add(new RunningShare(
+                id,
+                tenantName,
+                Engine.spark,
+                weight,
+                podCpu,
+                podMemory,
+                Job.REQUEST_REPLICAS,
+                Job.REQUEST_REPLICAS));
+        observations.put(id, new Observation(
+                id, List.of(), 0L, 0.0, false, 0, new SparkObservation(1, Job.REQUEST_REPLICAS), null));
     }
 }

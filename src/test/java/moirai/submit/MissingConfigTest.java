@@ -31,4 +31,40 @@ class MissingConfigTest {
         assertThat(outcome.error()).contains("moirai.pod-cpu");
         assertThat(store.isEmpty()).isTrue();
     }
+
+    @Test
+    void missingPodMemoryIs503() {
+        MoiraiProperties properties = new MoiraiProperties();
+        properties.setPodCpu(1.0);
+        properties.setDefaultReplicas(1);
+        JobStore store = new JobStore();
+        SubmitOutcome outcome = submit(properties, store);
+        assertThat(outcome.status()).isEqualTo(503);
+        assertThat(outcome.error()).contains("moirai.pod-memory-bytes");
+        assertThat(store.isEmpty()).isTrue();
+    }
+
+    @Test
+    void missingDefaultReplicasIs503() {
+        MoiraiProperties properties = new MoiraiProperties();
+        properties.setPodCpu(1.0);
+        properties.setPodMemoryBytes(1_000L);
+        JobStore store = new JobStore();
+        SubmitOutcome outcome = submit(properties, store);
+        assertThat(outcome.status()).isEqualTo(503);
+        assertThat(outcome.error()).contains("moirai.default-replicas");
+        assertThat(store.isEmpty()).isTrue();
+    }
+
+    private static SubmitOutcome submit(MoiraiProperties properties, JobStore store) {
+        SubmissionService service = new SubmissionService(
+                new AdmissionService(),
+                new ResourceBuilder(),
+                new RecordingClusterJobClient(),
+                new FakeClusterView(),
+                store,
+                properties,
+                Clock.fixed(Instant.EPOCH, ZoneOffset.UTC));
+        return service.submit(new SubmitCommand("spark", "team-a", "1", "job.sql", new byte[] {1}));
+    }
 }
