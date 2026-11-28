@@ -3,6 +3,7 @@ package moirai.submit;
 import moirai.model.Engine;
 import moirai.model.Job;
 import moirai.model.Phase;
+import moirai.spark.MoiraiDriverPlugin;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
@@ -22,7 +23,8 @@ class ResourceBuilderTest {
         assertThat(spec.decommissionEnabled()).isTrue();
         assertThat(spec.shuffleTrackingEnabled()).isTrue();
         assertThat(spec.driverPluginRequested()).isTrue();
-        assertThat(spec.driverPluginClass()).isNull();
+        assertThat(spec.driverPluginClass()).isEqualTo(MoiraiDriverPlugin.CLASS_NAME);
+        assertThat(spec.driverPluginClass()).isEqualTo("moirai.spark.MoiraiDriverPlugin");
         assertThat(spec.script()).isEqualTo("select 1".getBytes());
         assertThat(spec.weightAnnotation()).isEqualTo("allocation.weight");
         assertThat(spec.weight()).isEqualTo(2);

@@ -11,6 +11,10 @@ import moirai.model.Phase;
 import moirai.model.Sample;
 import moirai.model.SparkObservation;
 import moirai.model.TenantQuota;
+import moirai.spark.MapSparkConf;
+import moirai.spark.MoiraiDriverPlugin;
+import moirai.spark.SparkConfView;
+import moirai.spark.SparkDriverSettings;
 import moirai.submit.AdmissionService;
 import moirai.submit.JobStore;
 import moirai.submit.RecordingClusterJobClient;
@@ -22,7 +26,9 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -135,6 +141,51 @@ class AllocationSchedulerTest {
     }
 
     @Test
+    void appliedPluginScaleUpUpdatesAllocation() {
+        RecordingAllocation executors = new RecordingAllocation();
+        executors.ids = List.of("executor-1");
+        Harness harness = new Harness(start, pluginDriver(executors, MapSparkConf.required()));
+        Job job = running(harness, "s", 1, start);
+        job.addSample(new Sample(start.minus(Duration.ofMinutes(2)), 100, 0.1));
+        job.addSample(new Sample(start.minus(Duration.ofMinutes(1)), 100, 0.1));
+        harness.metrics.byId.put("s", sparkObservation("s", 4, 100, 0.1));
+        harness.scheduler.tick();
+        assertThat(job.allocationReplicas()).isEqualTo(10);
+        assertThat(job.lastAllocationChangeAt()).isEqualTo(start);
+        assertThat(executors.calls).containsExactly("requestTotalExecutors:10");
+    }
+
+    @Test
+    void appliedPluginScaleDownDecommissionsExcess() {
+        RecordingAllocation executors = new RecordingAllocation();
+        executors.ids = List.of("e1", "e2", "e3", "e4");
+        Harness harness = new Harness(start, pluginDriver(executors, MapSparkConf.required()));
+        Job job = running(harness, "s", 4, start);
+        harness.metrics.byId.put("s", sparkObservation("s", 0, 100, 0.1));
+        harness.scheduler.tick();
+        assertThat(job.allocationReplicas()).isEqualTo(1);
+        assertThat(job.lastAllocationChangeAt()).isEqualTo(start);
+        assertThat(executors.calls).containsExactly("decommission:e2,e3,e4");
+    }
+
+    @Test
+    void pluginRejectionDoesNotChangeAllocation() {
+        RecordingAllocation executors = new RecordingAllocation();
+        executors.ids = List.of("executor-1");
+        Map<String, String> conf = new LinkedHashMap<>(SparkDriverSettings.requiredConf());
+        conf.put(SparkDriverSettings.DYNAMIC_ALLOCATION_ENABLED, "true");
+        Harness harness = new Harness(start, pluginDriver(executors, new MapSparkConf(conf)));
+        Job job = running(harness, "s", 1, start);
+        job.addSample(new Sample(start.minus(Duration.ofMinutes(2)), 100, 0.1));
+        job.addSample(new Sample(start.minus(Duration.ofMinutes(1)), 100, 0.1));
+        harness.metrics.byId.put("s", sparkObservation("s", 4, 100, 0.1));
+        harness.scheduler.tick();
+        assertThat(job.allocationReplicas()).isEqualTo(1);
+        assertThat(job.lastAllocationChangeAt()).isNull();
+        assertThat(executors.calls).isEmpty();
+    }
+
+    @Test
     void retriesQueuedAdmissionInSubmissionOrder() {
         Harness harness = new Harness(start);
         harness.cluster.quotas.put("team-a", new TenantQuota("team-a", 2, 1_000_000));
@@ -219,6 +270,10 @@ class AllocationSchedulerTest {
         return job;
     }
 
+    private static PluginBackedDriver pluginDriver(RecordingAllocation executors, SparkConfView conf) {
+        return new PluginBackedDriver(new MoiraiDriverPlugin(executors, conf));
+    }
+
     private static MoiraiProperties configured() {
         MoiraiProperties properties = new MoiraiProperties();
         properties.setPodCpu(1.0);
@@ -238,6 +293,10 @@ class AllocationSchedulerTest {
         final AllocationScheduler scheduler;
 
         Harness(Instant now) {
+            this(now, null);
+        }
+
+        Harness(Instant now, SparkDriverGateway gateway) {
             MoiraiProperties properties = configured();
             Clock clock = Clock.fixed(now, ZoneOffset.UTC);
             SubmissionService submissions = new SubmissionService(
@@ -248,7 +307,7 @@ class AllocationSchedulerTest {
                     cluster,
                     metrics,
                     new AllocationPolicy(),
-                    new SparkAdapter(driver, properties, clock),
+                    new SparkAdapter(gateway == null ? driver : gateway, properties, clock),
                     new FlinkAdapter(new FakeEditor(), properties),
                     properties,
                     clock);

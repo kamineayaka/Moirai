@@ -2,7 +2,7 @@
 
 Moirai is a single-replica control plane for Spark and Flink. It admits a job against tenant quota and cluster capacity, then every 15 seconds recomputes request, allocation, and limit from quota, usage, and fair share.
 
-The design documents are the spec. `docs/detailed-design.md` wins if they disagree. `docs/control-plane-spec.md` lists what this process implements and the test for each behavior.
+The design documents are the spec. `docs/detailed-design.md` wins if they disagree. `docs/control-plane-spec.md` lists what this process and the Spark driver plugin implement, and the test for each behavior.
 
 ## Run
 
@@ -34,3 +34,17 @@ These have no number in the spec and stay unset until you set them:
 A submit while `pod-cpu`, `pod-memory-bytes`, or `default-replicas` is unset returns HTTP 503 and names the missing key. The job is not stored. An unset lag threshold means consumer lag is not treated as demand. An unset scale-down threshold means a Flink scale-down is not allowed.
 
 Cluster reads and applies (Fabric8, Prometheus, Spark REST, Flink REST, operators) are interfaces. The beans shipped here throw because this slice does not talk to a live cluster. Tests use fakes.
+
+## Spark driver plugin
+
+`spark-driver-plugin` is a separate jar. Its class files target Java 17 so a Spark image on Java 17 can load it. The control plane stays on Java 21.
+
+`MoiraiDriverPlugin` receives a target executor count. A higher count calls `requestTotalExecutors`. A lower count decommissions the excess executors. The plugin does not delete executor pods. It rejects the target when Spark Dynamic Allocation's own policy is enabled, or when decommission or shuffle tracking is off.
+
+```bash
+./gradlew :spark-driver-plugin:jar
+```
+
+The jar is `spark-driver-plugin/build/libs/spark-driver-plugin-0.1.0.jar`. `SparkJobSpec.driverPluginClass` is `moirai.spark.MoiraiDriverPlugin`.
+
+Two calls still need a live cluster. `IncompleteSparkDriverGateway` is the control-plane side: it does not deliver the target to a driver pod. `UnboundSparkExecutorAllocation` is the plugin side: it does not call a live Spark driver. `ExecutorAllocation` is the interface those calls stop at.
