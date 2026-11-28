@@ -2,6 +2,7 @@ package moirai.submit;
 
 import moirai.model.Engine;
 import moirai.model.Job;
+import moirai.spark.MoiraiDriverPlugin;
 
 public final class ResourceBuilder {
 
@@ -21,7 +22,8 @@ public final class ResourceBuilder {
                     true,
                     true,
                     true,
-                    null,
+                    MoiraiDriverPlugin.CLASS_NAME,
+                    SparkApplicationImage.NAME,
                     AllocationAnnotations.WEIGHT,
                     job.weight());
         }

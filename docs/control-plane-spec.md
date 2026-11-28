@@ -41,7 +41,7 @@ This slice is one Spring Boot process. `docs/detailed-design.md` is the authorit
 | A peer that does not need more resources is not in Σweight | `AdmissionServiceTest.idlePeerDoesNotConsumeFairShare` |
 | Admission does not change another job's `requestReplicas` | `AdmissionServiceTest.doesNotChangeOtherJobs` |
 | Queued work is not in Σ request | `AdmissionServiceTest.queuedWorkIsNotInTheRequestSum` |
-| Spark spec: executor count is the replica count, pod request equals pod limit, dynamic allocation off, decommission and shuffle tracking on, driver plugin requested | `ResourceBuilderTest.sparkSpecFixesPodSizeAndDisablesDynamicAllocation` |
+| Spark spec: executor count is the replica count, pod request equals pod limit, dynamic allocation off, decommission and shuffle tracking on, driver plugin class `moirai.spark.MoiraiDriverPlugin`, image `apache/spark:4.3.0` | `ResourceBuilderTest.sparkSpecFixesPodSizeAndDisablesDynamicAllocation` |
 | Flink spec: parallelism is the replica count, pod request equals pod limit | `ResourceBuilderTest.flinkSpecSetsParallelismAndMatchingPodSize` |
 | Annotation key is `allocation.weight` | `ResourceBuilderTest.weightAnnotationName` |
 
@@ -112,7 +112,11 @@ This slice is one Spring Boot process. `docs/detailed-design.md` is the authorit
 | Unreachable driver is `skipped` | `SparkAdapterTest.unreachableDriverIsSkipped` |
 | Driver cooldown is `skipped` | `SparkAdapterTest.cooldownIsSkipped` |
 | Spark target below 1 is `failed` | `SparkAdapterTest.targetBelowOneIsFailed` |
-| The incomplete Spark gateway throws | `SparkAdapterTest.incompleteGatewayMethodsThrow` |
+| The adapter does not write `allocationReplicas`; only an `applied` result does, and the scheduler performs that write | `SparkAdapterTest.applyDoesNotWriteAllocation`, `AllocationSchedulerTest.appliedUpdatesAllocation`, `AllocationSchedulerTest.skippedApplyDoesNotChangeAllocation`, `AllocationSchedulerTest.failedApplyDoesNotChangeAllocation` |
+| Delivering the target to the driver pod throws | `SparkAdapterTest.incompleteGatewayMethodsThrow` |
+| An applied plugin scale-up calls `requestTotalExecutors` and stores that allocation | `AllocationSchedulerTest.appliedPluginScaleUpUpdatesAllocation` |
+| An applied plugin scale-down decommissions the excess and stores that allocation | `AllocationSchedulerTest.appliedPluginScaleDownDecommissionsExcess` |
+| A plugin rejection does not change allocation | `AllocationSchedulerTest.pluginRejectionDoesNotChangeAllocation` |
 | Flink applies parallelism when the checkpoint succeeded | `FlinkAdapterTest.successSetsParallelism` |
 | Flink checkpoint failure is `skipped` | `FlinkAdapterTest.checkpointFailureIsSkipped` |
 | Flink scale-down while lag is not below the threshold is `skipped` | `FlinkAdapterTest.scaleDownSkippedWhenLagNotBelowThreshold` |
@@ -139,9 +143,38 @@ This slice is one Spring Boot process. `docs/detailed-design.md` is the authorit
 | A quota read failure is 503 and stores nothing | `JobHttpTest.quotaReadFailureIs503AndStoresNothing` |
 | An incomplete cluster create is 500 and stores nothing | `JobHttpTest.incompleteApplyDoesNotStoreTheJob` |
 
+## Spark driver plugin
+
+The plugin is the `spark-driver-plugin` jar. Its class files target Java 21, the same major as the control plane. The SparkApplication image is `apache/spark:4.3.0`. The plugin receives a target executor count and calls `requestTotalExecutors` or `decommission`. It does not delete executor pods. Spark Dynamic Allocation's own policy must be off. Decommission and shuffle tracking must stay on.
+
+| Behavior | Test |
+| --- | --- |
+| Class file major version is 65, Java 21 | `DriverAllocationTest.pluginClassTargetsJava21` |
+| Required Spark conf: dynamic allocation off, decommission on, shuffle tracking on | `DriverAllocationTest.requiredConfDisablesDynamicAllocationAndKeepsDecommissionAndShuffleTracking` |
+| A higher target calls `requestTotalExecutors` with that total | `DriverAllocationTest.scaleUpRequestsTheTargetTotal` |
+| No current executors still requests the target total | `DriverAllocationTest.scaleUpFromNoExecutorsRequestsTheTarget` |
+| A lower target decommissions only the lexicographically greater ids | `DriverAllocationTest.scaleDownDecommissionsLexicographicallyGreaterIds` |
+| A target equal to the current executor count makes no Spark call | `DriverAllocationTest.targetAlreadyMetDoesNotCallSpark` |
+| A target below 1 is rejected before any Spark call | `DriverAllocationTest.targetBelowOneIsRejected` |
+| Dynamic allocation enabled is rejected | `DriverAllocationTest.dynamicAllocationEnabledIsRejected` |
+| A missing dynamic-allocation key stays off | `DriverAllocationTest.missingDynamicAllocationKeyStaysOff` |
+| Decommission off is rejected | `DriverAllocationTest.decommissionDisabledIsRejected` |
+| Shuffle tracking off is rejected | `DriverAllocationTest.shuffleTrackingDisabledIsRejected` |
+| A declined `requestTotalExecutors` is not applied | `DriverAllocationTest.declinedRequestIsNotApplied` |
+| A declined decommission is not applied | `DriverAllocationTest.declinedDecommissionIsNotApplied` |
+| Missing executor ids are rejected | `DriverAllocationTest.unavailableExecutorIdsAreRejected` |
+| The live Spark binding throws | `DriverAllocationTest.unboundAllocationThrows` |
+
 ## Not in this slice
 
-Fabric8, Prometheus, Spark REST, Flink REST, and the operators are interfaces plus stubs that throw `UnsupportedOperationException`. The Spark driver plugin jar is not built. There is no live cluster apply. Phase transitions into `succeeded` or `failed` are not defined. The experiment harness in detailed design section 11 is not implemented.
+Fabric8, Prometheus, Spark REST, Flink REST, and the operators are interfaces plus stubs that throw `UnsupportedOperationException`. There is no live cluster apply. Phase transitions into `succeeded` or `failed` are not defined. The experiment harness in detailed design section 11 is not implemented.
+
+Blocked on cluster integration:
+
+- `IncompleteSparkDriverGateway` — delivering the target executor count to the driver pod. No driver address is specified.
+- `UnboundSparkExecutorAllocation` — binding `requestTotalExecutors` and `decommission` to the Spark driver process. The plugin calls `ExecutorAllocation`; that interface is the stop point.
+- Loading `spark-driver-plugin` onto the driver classpath and setting `spark.plugins` on a live SparkApplication.
+- Confirming that a decommissioned executor is not replaced by the Kubernetes allocator, and that its pod exits after shuffle handoff without the control plane deleting it.
 
 ## Choices the spec does not state
 
@@ -167,5 +200,12 @@ These are recorded so they are not mistaken for spec text.
 - A Flink limit shrink with no checkpoint observation does not call the editor.
 - HTTP 500 is used when create throws the incomplete-client error. The spec names 503 for a quota read failure and 400 for the rejection cases, and does not name the create-failure status.
 - Recovery reads only `ClusterView.listManagedWorkloads`. Queued jobs are not in those resources. Script bytes are not restored.
+- The plugin keeps the lexicographically smallest executor ids and decommissions the rest. The spec does not say which excess executor is chosen.
+- A target equal to the current executor count is applied and makes no Spark call.
+- `requestTotalExecutors` returning false, or a decommission result that does not cover the excess ids, is not applied.
+- A missing `spark.dynamicAllocation.enabled` counts as off. Decommission and shuffle tracking must be the string `true`.
+- The three Spark keys are `spark.dynamicAllocation.enabled`, `spark.decommission.enabled`, and `spark.dynamicAllocation.shuffleTracking.enabled`. The SparkApplication image is `apache/spark:4.3.0`. The live driver binding stays unbound.
+- `apache/spark:4.3.0` is the Java 21 image (the same tag family as `4.3.0-java21-python3`). The plugin toolchain and bytecode are Java 21.
+- `decommission` must leave the desired total at the new target so those executors are not replaced. It must not delete pods. The live call that sets Spark's adjust-target flag is part of `UnboundSparkExecutorAllocation`.
 - The page refreshes every 15 seconds. The listen port is 8097. Neither number is in the spec.
 - One namespace returning more than one ResourceQuota is not specified. `ClusterView.quota` returns a single optional.

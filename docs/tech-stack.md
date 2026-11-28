@@ -4,7 +4,7 @@
 
 | 组件 | 选用 | 理由 |
 | --- | --- | --- |
-| 语言与运行时 | Java 21 | 控制面使用 Java 21。Driver 插件跟随集群 Spark 镜像的 Java 主版本，镜像为 17 时插件保持 17 |
+| 语言与运行时 | Java 21 | 控制面使用 Java 21。示例 Spark 镜像是 `apache/spark:4.3.0`，其主流运行时是 Java 21，Driver 插件使用同一主版本 |
 | 构建 | Gradle | 用户确定。Java 21 工程用 Gradle 管理依赖和构建 |
 | 应用框架 | Spring Boot | 页面要上传脚本、提交作业并读取状态。Spring Boot 提供 HTTP、multipart 和定时任务。分配计算仍在同一进程的周期任务中 |
 | 页面 | HTML、CSS 和少量 JavaScript，由 Spring Boot 提供 | 展示租户 quota、作业权重、request、allocation、limit、usage、phase 和排队顺序。提交时只选择引擎、租户、权重并上传脚本。页面不填写 request、limit、allocation，不上传 YAML。不使用 React 或 Vue |

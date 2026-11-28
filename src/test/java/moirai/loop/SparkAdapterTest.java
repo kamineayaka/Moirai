@@ -69,13 +69,27 @@ class SparkAdapterTest {
         Job job = job(null);
         assertThatThrownBy(() -> gateway.reachable(job))
                 .isInstanceOf(UnsupportedOperationException.class)
-                .hasMessageContaining("not implemented");
+                .hasMessageContaining("blocked on cluster integration");
         assertThatThrownBy(() -> gateway.requestTotalExecutors(job, 2))
                 .isInstanceOf(UnsupportedOperationException.class);
         driver.throwOnReachable = true;
         var result = adapter.applySpark(job, new Decision("s", 2, Action.scaleUp, null));
         assertThat(result.status()).isEqualTo(ApplyStatus.failed);
         assertThat(result.appliedReplicas()).isEqualTo(job.allocationReplicas());
+    }
+
+    @Test
+    void applyDoesNotWriteAllocation() {
+        Job job = job(null);
+        int before = job.allocationReplicas();
+        var applied = adapter.applySpark(job, new Decision("s", 3, Action.scaleUp, null));
+        assertThat(applied.status()).isEqualTo(ApplyStatus.applied);
+        assertThat(applied.appliedReplicas()).isEqualTo(3);
+        assertThat(job.allocationReplicas()).isEqualTo(before);
+        driver.reachable = false;
+        var skipped = adapter.applySpark(job, new Decision("s", 5, Action.scaleUp, null));
+        assertThat(skipped.status()).isEqualTo(ApplyStatus.skipped);
+        assertThat(job.allocationReplicas()).isEqualTo(before);
     }
 
     private Job job(Instant lastChange) {
