@@ -22,8 +22,8 @@ dependencies {
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 
-tasks.named<JavaCompile>("compileJava") {
-    options.release.set(17)
+tasks.withType<JavaCompile>().configureEach {
+    options.release.set(21)
 }
 
 tasks.test {

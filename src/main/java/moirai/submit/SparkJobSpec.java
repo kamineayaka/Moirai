@@ -15,6 +15,7 @@ public record SparkJobSpec(
         boolean shuffleTrackingEnabled,
         boolean driverPluginRequested,
         String driverPluginClass,
+        String image,
         String weightAnnotation,
         double weight) implements JobSpec {
 }

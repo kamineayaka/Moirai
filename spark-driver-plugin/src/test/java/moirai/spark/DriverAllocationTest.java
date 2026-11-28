@@ -14,11 +14,11 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class DriverAllocationTest {
 
     @Test
-    void pluginClassTargetsJava17() throws Exception {
+    void pluginClassTargetsJava21() throws Exception {
         try (InputStream in = MoiraiDriverPlugin.class.getResourceAsStream("MoiraiDriverPlugin.class")) {
             byte[] bytes = in.readAllBytes();
             int major = ((bytes[6] & 0xff) << 8) | (bytes[7] & 0xff);
-            assertThat(major).isEqualTo(61);
+            assertThat(major).isEqualTo(65);
         }
         assertThat(MoiraiDriverPlugin.CLASS_NAME).isEqualTo("moirai.spark.MoiraiDriverPlugin");
     }

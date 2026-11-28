@@ -25,6 +25,8 @@ class ResourceBuilderTest {
         assertThat(spec.driverPluginRequested()).isTrue();
         assertThat(spec.driverPluginClass()).isEqualTo(MoiraiDriverPlugin.CLASS_NAME);
         assertThat(spec.driverPluginClass()).isEqualTo("moirai.spark.MoiraiDriverPlugin");
+        assertThat(spec.image()).isEqualTo(SparkApplicationImage.NAME);
+        assertThat(spec.image()).isEqualTo("apache/spark:4.3.0");
         assertThat(spec.script()).isEqualTo("select 1".getBytes());
         assertThat(spec.weightAnnotation()).isEqualTo("allocation.weight");
         assertThat(spec.weight()).isEqualTo(2);

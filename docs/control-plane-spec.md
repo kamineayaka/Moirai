@@ -41,7 +41,7 @@ This slice is one Spring Boot process. `docs/detailed-design.md` is the authorit
 | A peer that does not need more resources is not in Σweight | `AdmissionServiceTest.idlePeerDoesNotConsumeFairShare` |
 | Admission does not change another job's `requestReplicas` | `AdmissionServiceTest.doesNotChangeOtherJobs` |
 | Queued work is not in Σ request | `AdmissionServiceTest.queuedWorkIsNotInTheRequestSum` |
-| Spark spec: executor count is the replica count, pod request equals pod limit, dynamic allocation off, decommission and shuffle tracking on, driver plugin class `moirai.spark.MoiraiDriverPlugin` | `ResourceBuilderTest.sparkSpecFixesPodSizeAndDisablesDynamicAllocation` |
+| Spark spec: executor count is the replica count, pod request equals pod limit, dynamic allocation off, decommission and shuffle tracking on, driver plugin class `moirai.spark.MoiraiDriverPlugin`, image `apache/spark:4.3.0` | `ResourceBuilderTest.sparkSpecFixesPodSizeAndDisablesDynamicAllocation` |
 | Flink spec: parallelism is the replica count, pod request equals pod limit | `ResourceBuilderTest.flinkSpecSetsParallelismAndMatchingPodSize` |
 | Annotation key is `allocation.weight` | `ResourceBuilderTest.weightAnnotationName` |
 
@@ -145,11 +145,11 @@ This slice is one Spring Boot process. `docs/detailed-design.md` is the authorit
 
 ## Spark driver plugin
 
-The plugin is the `spark-driver-plugin` jar. Its class files target Java 17. It receives a target executor count and calls `requestTotalExecutors` or `decommission`. It does not delete executor pods. Spark Dynamic Allocation's own policy must be off. Decommission and shuffle tracking must stay on.
+The plugin is the `spark-driver-plugin` jar. Its class files target Java 21, the same major as the control plane. The SparkApplication image is `apache/spark:4.3.0`. The plugin receives a target executor count and calls `requestTotalExecutors` or `decommission`. It does not delete executor pods. Spark Dynamic Allocation's own policy must be off. Decommission and shuffle tracking must stay on.
 
 | Behavior | Test |
 | --- | --- |
-| Class file major version is 61, Java 17 | `DriverAllocationTest.pluginClassTargetsJava17` |
+| Class file major version is 65, Java 21 | `DriverAllocationTest.pluginClassTargetsJava21` |
 | Required Spark conf: dynamic allocation off, decommission on, shuffle tracking on | `DriverAllocationTest.requiredConfDisablesDynamicAllocationAndKeepsDecommissionAndShuffleTracking` |
 | A higher target calls `requestTotalExecutors` with that total | `DriverAllocationTest.scaleUpRequestsTheTargetTotal` |
 | No current executors still requests the target total | `DriverAllocationTest.scaleUpFromNoExecutorsRequestsTheTarget` |
@@ -204,7 +204,8 @@ These are recorded so they are not mistaken for spec text.
 - A target equal to the current executor count is applied and makes no Spark call.
 - `requestTotalExecutors` returning false, or a decommission result that does not cover the excess ids, is not applied.
 - A missing `spark.dynamicAllocation.enabled` counts as off. Decommission and shuffle tracking must be the string `true`.
-- The three Spark keys are `spark.dynamicAllocation.enabled`, `spark.decommission.enabled`, and `spark.dynamicAllocation.shuffleTracking.enabled`. The spec names the behaviors and does not name a Spark version, so the driver binding stays unbound.
+- The three Spark keys are `spark.dynamicAllocation.enabled`, `spark.decommission.enabled`, and `spark.dynamicAllocation.shuffleTracking.enabled`. The SparkApplication image is `apache/spark:4.3.0`. The live driver binding stays unbound.
+- `apache/spark:4.3.0` is the Java 21 image (the same tag family as `4.3.0-java21-python3`). The plugin toolchain and bytecode are Java 21.
 - `decommission` must leave the desired total at the new target so those executors are not replaced. It must not delete pods. The live call that sets Spark's adjust-target flag is part of `UnboundSparkExecutorAllocation`.
 - The page refreshes every 15 seconds. The listen port is 8097. Neither number is in the spec.
 - One namespace returning more than one ResourceQuota is not specified. `ClusterView.quota` returns a single optional.

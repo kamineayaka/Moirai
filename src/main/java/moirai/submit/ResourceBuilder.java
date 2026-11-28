@@ -23,6 +23,7 @@ public final class ResourceBuilder {
                     true,
                     true,
                     MoiraiDriverPlugin.CLASS_NAME,
+                    SparkApplicationImage.NAME,
                     AllocationAnnotations.WEIGHT,
                     job.weight());
         }

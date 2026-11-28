@@ -37,7 +37,7 @@ Cluster reads and applies (Fabric8, Prometheus, Spark REST, Flink REST, operator
 
 ## Spark driver plugin
 
-`spark-driver-plugin` is a separate jar. Its class files target Java 17 so a Spark image on Java 17 can load it. The control plane stays on Java 21.
+`spark-driver-plugin` is a separate jar. Its class files target Java 21, the same major as the control plane. The SparkApplication image is `apache/spark:4.3.0`, and that tag runs Java 21.
 
 `MoiraiDriverPlugin` receives a target executor count. A higher count calls `requestTotalExecutors`. A lower count decommissions the excess executors. The plugin does not delete executor pods. It rejects the target when Spark Dynamic Allocation's own policy is enabled, or when decommission or shuffle tracking is off.
 
@@ -45,6 +45,6 @@ Cluster reads and applies (Fabric8, Prometheus, Spark REST, Flink REST, operator
 ./gradlew :spark-driver-plugin:jar
 ```
 
-The jar is `spark-driver-plugin/build/libs/spark-driver-plugin-0.1.0.jar`. `SparkJobSpec.driverPluginClass` is `moirai.spark.MoiraiDriverPlugin`.
+The jar is `spark-driver-plugin/build/libs/spark-driver-plugin-0.1.0.jar`. `SparkJobSpec.driverPluginClass` is `moirai.spark.MoiraiDriverPlugin`. `SparkJobSpec.image` is `apache/spark:4.3.0`.
 
 Two calls still need a live cluster. `IncompleteSparkDriverGateway` is the control-plane side: it does not deliver the target to a driver pod. `UnboundSparkExecutorAllocation` is the plugin side: it does not call a live Spark driver. `ExecutorAllocation` is the interface those calls stop at.
